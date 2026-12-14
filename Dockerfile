@@ -1,35 +1,39 @@
 # ---- build ----
-ARG GO_VERSION=1.26.3
-FROM golang:${GO_VERSION}-alpine AS builder
+ARG GO_VERSION=1.27.5
+FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-alpine AS checkout
 RUN apk add --no-cache git
 WORKDIR /src
+ARG USQUE_REPO="https://github.com/Diniboy1123/usque.git"
+ARG USQUE_REF=main
+RUN (git clone --depth=1 --branch "$USQUE_REF" "$USQUE_REPO" . || \
+     (git clone "$USQUE_REPO" . && git checkout "$USQUE_REF")) && \
+    git log -1 --format='%h %cI' > .usque-revision && rm -rf .git
 
+# CI 通过名为 upstream 的构建上下文传入已检出的源码，跳过 checkout。
+FROM scratch AS upstream
+COPY --from=checkout /src/ /
+
+FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-alpine AS builder
+WORKDIR /src
+COPY --from=upstream /go.mod /go.sum ./
+RUN go mod download
+COPY --from=upstream / ./
+
+# 最后才引入目标平台参数，所有平台和变体共用上面的依赖层。
+ARG TARGETOS
 ARG TARGETARCH
 ARG TARGETVARIANT
-ARG USQUE_REPO="https://github.com/Diniboy1123/usque.git"
-ARG USQUE_REF="main"   # 由 CI 传入：上游最新 tag（或指定 ref）
-
-# 直接 clone 指定 ref（tag/分支/提交都可），保留浅克隆
-RUN git clone --depth=1 --branch "${USQUE_REF}" "${USQUE_REPO}" . \
- || (echo "指定的 USQUE_REF=${USQUE_REF} 不是分支/轻量 tag，尝试完整拉取后 checkout" && \
-     git clone "${USQUE_REPO}" . && \
-     git fetch --tags --force && \
-     git checkout "${USQUE_REF}")
-
-# 缓存 Go 模块下载（go.mod 未变时跳过重新下载）
-RUN --mount=type=cache,target=/go/pkg/mod \
-    go mod download
-
-# 根据 TARGETVARIANT 自动判断并设置 GOAMD64，复用 build cache 加速增量编译
-# amd64+v3 -> GOAMD64=v3, amd64+v2 -> GOAMD64=v2, 其他 -> 使用默认值
+ARG USQUE_REF=main
 RUN --mount=type=cache,target=/root/.cache/go-build \
-    --mount=type=cache,target=/go/pkg/mod \
-    if [ "${TARGETARCH}" = "amd64" ] && { [ "${TARGETVARIANT}" = "v3" ] || [ "${TARGETVARIANT}" = "v2" ]; }; then \
-        export GOAMD64="${TARGETVARIANT}"; \
-    fi; \
-    USQUE_PKG="github.com/Diniboy1123/usque/cmd"; \
-    CGO_ENABLED=0 go build -trimpath \
-      -ldflags="-s -w -X ${USQUE_PKG}.version=${USQUE_REF} -X ${USQUE_PKG}.commit=$(git rev-parse --short HEAD) -X ${USQUE_PKG}.date=$(git log -1 --format=%cI)" \
+    set -eu; \
+    case "$TARGETARCH/$TARGETVARIANT" in \
+      amd64/v2|amd64/v3) export GOAMD64="$TARGETVARIANT" ;; \
+      arm/v6|arm/v7) export GOARM="${TARGETVARIANT#v}" ;; \
+    esac; \
+    read -r commit date < .usque-revision; \
+    pkg=github.com/Diniboy1123/usque/cmd; \
+    CGO_ENABLED=0 GOOS="$TARGETOS" GOARCH="$TARGETARCH" go build -trimpath \
+      -ldflags="-s -w -X $pkg.version=$USQUE_REF -X $pkg.commit=$commit -X $pkg.date=$date" \
       -o /out/usque .
 
 # ---- runtime ----
@@ -46,8 +50,7 @@ RUN if [ "$BUILD_VARIANT" = "tun" ]; then \
 WORKDIR /app
 
 COPY --from=builder /out/usque /bin/usque
-COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
-RUN chmod +x /usr/local/bin/docker-entrypoint.sh
+COPY --chmod=755 docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
 VOLUME ["/app"]
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]

@@ -18,9 +18,35 @@ Docker Hub：https://hub.docker.com/r/superng6/usque
 ```bash
 # 拉取镜像
 docker pull superng6/usque:latest
-或
+# 或
 docker pull ghcr.io/superng6/usque:latest
-````
+```
+
+## 自动构建与补发
+
+每天 04:00 UTC 检查上游最新稳定标签（`vX.Y.Z`）。Docker Hub 和 GHCR 都提供以下镜像。
+
+| 变体 | 固定版本示例 | 最新稳定版 | 额外软件包 |
+|---|---|---|---|
+| lite | `v5.0.0` | `latest` | 无 |
+| tun | `v5.0.0-tun` | `tun` | `iproute2`、`tzdata` |
+
+两个变体共享 Go 交叉编译结果，支持 `linux/amd64`、`linux/amd64/v2`、`linux/amd64/v3`、`linux/arm64`、`linux/arm/v6` 和 `linux/arm/v7`。定时任务核对两个仓库的镜像摘要和平台，优先从完整的镜像补齐另一端。两端都缺少完整镜像时才构建对应变体。若两端完整但摘要冲突，任务会停止，需确认版本后手动强制重建。
+
+在 **Actions → 构建 usque Docker 镜像 → Run workflow** 中可以手动运行。
+
+- 默认强制重建。留空 `ref` 使用最新稳定版，指定历史稳定标签仅发布对应版本，保留 `latest` 和 `tun`。
+- 补发历史版本时，填写版本号（例如 `v4.3.0`）并取消勾选 `force_rebuild`。如果镜像已经完整，只检查并补发缺失的 GitHub Release。
+- 分支、提交及非稳定标签始终构建，使用 `ref-<名称>` 和 `ref-<名称>-tun`（斜杠替换为短横线），不创建 Release。
+
+在本地用 Bake 同时构建两个 AMD64 镜像并检查启动情况，无需登录镜像仓库。
+
+```bash
+USQUE_REF=v5.0.0 IMAGE_TAG=local DOCKER_IMAGE=usque GHCR_IMAGE=usque-mirror \
+  docker buildx bake --set '*.platform=linux/amd64' --load
+docker run --rm usque:local --help
+docker run --rm usque:local-tun --help
+```
 
 ---
 
