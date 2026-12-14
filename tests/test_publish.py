@@ -52,6 +52,26 @@ class PublishTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.plan()
 
+    def inspect_platforms(self, platforms):
+        manifests = [{"platform": dict(zip(("os", "architecture", "variant"), name.split("/")))}
+                     for name in platforms]
+        data = json.dumps({"digest": "sha256:abc", "manifests": manifests})
+        with patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, stdout=data)):
+            return images.inspect("ghcr.io/user/image:v2")
+
+    def test_arm64_default_variant(self):
+        others = images.PLATFORMS - {"linux/arm64"}
+        for arm64 in ("linux/arm64", "linux/arm64/v8"):
+            with self.subTest(arm64=arm64):
+                self.assertEqual(self.inspect_platforms(others | {arm64, "unknown/unknown"}),
+                                 "sha256:abc")
+
+    def test_missing_platforms_are_still_rejected(self):
+        for missing in images.PLATFORMS:
+            with self.subTest(missing=missing):
+                platforms = (images.PLATFORMS - {missing}) | {"linux/arm64/v9", "linux/arm/v8"}
+                self.assertIsNone(self.inspect_platforms(platforms))
+
     def test_registry_error_is_not_a_missing_tag(self):
         ref = "ghcr.io/user/image:v2"
         with patch("subprocess.run") as run:

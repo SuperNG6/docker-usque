@@ -22,7 +22,14 @@ def inspect(ref):
     platforms = set()
     for manifest in index.get("manifests", []):
         p = manifest.get("platform", {})
-        platforms.add("/".join(p[k] for k in ("os", "architecture", "variant") if p.get(k)))
+        if not p.get("os") or not p.get("architecture"):
+            continue
+        platform = f"{p['os']}/{p['architecture']}"
+        # ARM64 defaults to v8, which some registries include explicitly.
+        variant = p.get("variant")
+        if variant and not (platform == "linux/arm64" and variant == "v8"):
+            platform += f"/{variant}"
+        platforms.add(platform)
     if not PLATFORMS <= platforms:
         print(f"{ref} missing {sorted(PLATFORMS - platforms)}", file=sys.stderr)
         return None
